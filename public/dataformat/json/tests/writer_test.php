@@ -31,9 +31,10 @@ final class writer_test extends \advanced_testcase {
     /**
      * Test that no data is lost when exporting columns that clean to the same key.
      *
-     * On unpatched Moodle, this test will fail because the 11th question
-     * overwrites the 1st (both clean to 'q11700'), resulting in only 10 keys.
-     */
+     * Regression test: Before this fix, when multiple columns cleaned to the same key
+     * (e.g., both q1 and q11 cleaned to 'q11700'), the later column would overwrite
+     * the earlier one, resulting in data loss. This test ensures all columns are preserved.
+    */
     public function test_no_data_lost_on_key_collision(): void {
         $columns = [
             'Q. 1 /17.00',
@@ -83,5 +84,82 @@ final class writer_test extends \advanced_testcase {
         $values = array_values($record);
         $this->assertContains('Answer to Q1', $values);
         $this->assertContains('Answer to Q11', $values);
+    }
+
+    /**
+     * Test that non-colliding columns pass through unchanged.
+     */
+    public function test_no_collision_backward_compatible(): void {
+        $columns = ['Name', 'Q. 1 /1.00', 'Q. 2 /2.00'];
+        $rows = [['Alice', '1.00', '2.00']];
+
+        $exportfile = dataformat::write_data('My export', 'json', $columns, $rows);
+        $data = json_decode(file_get_contents($exportfile), true, 512, JSON_THROW_ON_ERROR);
+        $record = $data[0][0];
+
+        $this->assertSame(['name', 'q1100', 'q2200'], array_keys($record));
+        $this->assertSame('1.00', $record['q1100']);
+        $this->assertSame('2.00', $record['q2200']);
+    }
+
+    /**
+     * Test that key insertion order is preserved, not alphabetic order.
+     *
+     * Example:
+     * 'Q. 1 /21.00'   → q12100
+     * 'Q. 11 /7.00'   → q11700
+     *
+     * Alphabetically q11700 < q12100, but insertion order must win
+     * because downstream parsers rely on position to disambiguate
+     * question number from max grade and avoid confusing the above
+     * with:
+     * 'Q. 1 /17.00'   → q11700
+     * 'Q. 12 /1.00'   → q12100
+     */
+    public function test_insertion_order_preserved(): void {
+        $columns = [
+            'Q. 1 /21.00',   // q12100 — column 1
+            'Q. 11 /7.00',   // q11700 — column 2
+        ];
+        $rows = [['A1', 'A11']];
+
+        $exportfile = dataformat::write_data('My export', 'json', $columns, $rows);
+        $data = json_decode(file_get_contents($exportfile), true, 512, JSON_THROW_ON_ERROR);
+        $record = $data[0][0];
+
+        // Insertion order, NOT alphabetic order.
+        $this->assertSame(['q12100', 'q11700'], array_keys($record));
+        $this->assertSame('A1', $record['q12100']);
+        $this->assertSame('A11', $record['q11700']);
+    }
+
+    /**
+     * Test that the disambiguation suffix convention is q{n}~1, q{n}~2, ...
+     *
+     * This locks in the output format so a future refactor cannot silently
+     * change the suffix without breaking this test.
+     */
+    public function test_collision_suffix_convention(): void {
+        // Three identical normalized keys: q11700, q11700, q11700
+        $columns = [
+            'Q. 1 /17.00',
+            'Q. 11 /7.00',
+            'Q. 1 /17.00',
+        ];
+        $rows = [['v1', 'v11', 'v1_again']];
+
+        $exportfile = dataformat::write_data('My export', 'json', $columns, $rows);
+        $data = json_decode(file_get_contents($exportfile), true, 512, JSON_THROW_ON_ERROR);
+        $record = $data[0][0];
+
+        $this->assertSame([
+            'q11700',
+            'q11700~1',
+            'q11700~2',
+        ], array_keys($record));
+
+        $this->assertSame('v1', $record['q11700']);
+        $this->assertSame('v11', $record['q11700~1']);
+        $this->assertSame('v1_again', $record['q11700~2']);
     }
 }

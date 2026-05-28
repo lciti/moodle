@@ -67,6 +67,20 @@ class writer extends \core\dataformat\base {
             return core_text::strtolower(clean_param($column, PARAM_ALPHANUMEXT));
         }, $columns);
 
+        // JSON object keys must be unique. Different column headers can be cleaned to the
+        // same key, so disambiguate subsequent occurrences without changing the first one.
+        // The '~' separator is not produced by PARAM_ALPHANUMEXT, so it cannot collide with
+        // a cleaned column name.
+        $seen = [];
+        foreach ($this->columns as $idx => $col) {
+            if (isset($seen[$col])) {
+                $seen[$col]++;
+                $this->columns[$idx] = $col . '~' . $seen[$col];
+            } else {
+                $seen[$col] = 0;
+            }
+        }
+
         if ($this->sheetstarted) {
             echo ",";
         } else {
